@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speedrun
 // @namespace    https://speedrun.nobackspacecrew.com/
-// @version      1.168.1
+// @version      1.169
 // @description  Markdown to build tools
 // @author       No Backspace Crew
 // @require      https://speedrun.nobackspacecrew.com/js/jquery@4.1.0/jquery-4.1.0.min.js
@@ -2385,7 +2385,7 @@ html.sr-scrolled .sr-autohide > * {
     margin-top: 4px;
   }
 
-  html.sr-scrolled #srToolbar .sr-autohide {
+  html.sr-scrolled #srToolbar #toolbar .sr-autohide {
     display: none !important;
   }
 
@@ -2962,37 +2962,107 @@ async function getWebCredentials(account, role, forceNewCreds, duration) {
     }
     const normalizedDuration = normalizeDuration(duration);
     const webCredentialsUrl = `${FEDERATION_ENDPOINT}/webcredentials/${account}?role=${role}${normalizedDuration?`&duration=${normalizedDuration}`:''}`;
-    let result = await retrieve(webCredentialsUrl, true);
+    let result = await retrieve(webCredentialsUrl, true, false);
     // if it redirects to github auth
     if(result.finalUrl && !result.finalUrl.startsWith(FEDERATION_ENDPOINT)) {
         //authenticate in a popup
         let popup = undefined;
         let authToast = $("#authToast");
         authToast.attr('hidden',false);
+        let timer = undefined;
+        let probeTimer = undefined;
+        let onReturnToTab = undefined;
 
         let authPopup = new Promise((resolve, reject) => {
+            let settled = false;
+            let probing = false;
+            const finish = (fn, value) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                fn(value);
+            };
+
+            const probeCredentials = async () => {
+                if (settled || probing) {
+                    return;
+                }
+                if (popup?.closed) {
+                    finish(resolve);
+                    return;
+                }
+                probing = true;
+                try {
+                    const probeResult = await retrieve(webCredentialsUrl, true, false);
+                    if (!settled && (!probeResult.finalUrl || probeResult.finalUrl.startsWith(FEDERATION_ENDPOINT))) {
+                        finish(resolve, probeResult);
+                    }
+                } catch (err) {
+                    console.log('Error probing credentials during authentication', err);
+                } finally {
+                    probing = false;
+                }
+            };
+
+            onReturnToTab = () => {
+                if (settled || document.visibilityState !== 'visible') {
+                    return;
+                }
+                if (popup?.closed) {
+                    finish(resolve);
+                    return;
+                }
+                clearTimeout(probeTimer);
+                // Give popup.onclose a brief moment to fire first in the normal case
+                probeTimer = setTimeout(probeCredentials, 250);
+            };
+
             popup = GM_openInTab(`${FEDERATION_ENDPOINT}/user/authenticate?closeOnSuccess=true`,{active:true,setParent:true});
             popup.onclose = () => {
-                resolve();
+                finish(resolve);
             };
-            $('#authToastCancelled').on('click.sr', () => {reject('Authentication cancelled')});
+            $('#authToastCancelled').on('click.sr', () => {
+                finish(reject, new Error('Unable to get credentials, user cancelled authentication'));
+            });
+            window.addEventListener('focus', onReturnToTab);
+            document.addEventListener('visibilitychange', onReturnToTab);
+
+            let attempts = 550;
+            timer = setInterval(() => {
+                if (settled) {
+                    return;
+                }
+                if (popup?.closed) {
+                    finish(resolve);
+                    return;
+                }
+                if (attempts-- <= 0) {
+                    finish(reject, new Error('Timed out waiting for user authentication.  Unable to get credentials'));
+                }
+            }, 1000);
         });
 
         try {
-            await authPopup;
-        } catch(e) {
-            console.log(e);
-            return;
+            result = await authPopup;
         } finally {
+            clearInterval(timer);
+            clearTimeout(probeTimer);
+            if (onReturnToTab) {
+                window.removeEventListener('focus', onReturnToTab);
+                document.removeEventListener('visibilitychange', onReturnToTab);
+            }
             $('#authToastCancelled').off('click.sr');
             authToast.attr('hidden', true);
-            if(!popup.closed) {
+            if(popup && !popup.closed) {
                 popup.close();
             }
             window.focus();
         }
-        // try again to get credentials
-        result = await retrieve(webCredentialsUrl, true);
+        // try again to get credentials if not already retrieved by the fallback probe
+        if(!result) {
+            result = await retrieve(webCredentialsUrl, true, false);
+        }
         if(result.finalUrl && !result.finalUrl.startsWith(FEDERATION_ENDPOINT)) {
             throw new Error('Unable to get credentials: GitHub authentication failed');
         }
