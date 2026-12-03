@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speedrun
 // @namespace    https://speedrun.nobackspacecrew.com/
-// @version      1.169
+// @version      1.170
 // @description  Markdown to build tools
 // @author       No Backspace Crew
 // @require      https://speedrun.nobackspacecrew.com/js/jquery@4.1.0/jquery-4.1.0.min.js
@@ -1190,6 +1190,7 @@ function setConsoleAccountColor() {
             });
             favIconState.colorObserver.observe(accountInfo[0],{
                 attributes: true,
+                attributeFilter: ['data-testid'],
                 childList: false,
                 subtree: true,
             });
@@ -1361,19 +1362,48 @@ function convertDuration(timestamp) {
     return timestamp;
 }
 
-function waitForSelector(selector, source=document) {
+function waitForSelector(selector, source=document, { timeoutMs = 30000, signal } = {}) {
     return new Promise(resolve => {
-        if (source.querySelector(selector)) {
-            return resolve(source.querySelector(selector));
+        const existing = source.querySelector(selector);
+        if (existing) {
+            return resolve(existing);
+        }
+        if (signal?.aborted) {
+            return resolve(null);
         }
 
-        const observer = new MutationObserver(mutations => {
-            if (source.querySelector(selector)) {
-                resolve(source.querySelector(selector));
-                observer.disconnect();
+        let settled = false;
+        let timeoutId = 0;
+        const cleanup = () => {
+            if (timeoutId) {
+                clearTimeout(timeoutId);
+                timeoutId = 0;
             }
+            observer.disconnect();
+            signal?.removeEventListener('abort', onAbort);
+        };
+        const finish = (el) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(el);
+        };
+        const onAbort = () => finish(null);
 
+        const observer = new MutationObserver(() => {
+            const found = source.querySelector(selector);
+            if (found) {
+                finish(found);
+            }
         });
+
+        if (signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        if (timeoutMs > 0) {
+            timeoutId = setTimeout(() => finish(null), timeoutMs);
+        }
+
         try {
             observer.observe(source.body ? source.body : source, {
                 childList: true,
@@ -1381,6 +1411,7 @@ function waitForSelector(selector, source=document) {
             });
         }catch (e) {
             console.log(`Unable to observe ${selector}`, e);
+            finish(null);
         }
 
     });
@@ -1408,10 +1439,14 @@ function persistCloudWatchTimestamp(obj) {
     }
 }
 
+let cloudWatchAbortController = null;
 function extractCloudWatchTimeAndAddSnapshot() {
     if (!/^\/cloudwatch\/home/.test(window.location.pathname)) {
         return;
     }
+    cloudWatchAbortController?.abort();
+    cloudWatchAbortController = new AbortController();
+    const { signal } = cloudWatchAbortController;
     let obj;
     let hash = window.location.hash;
     let src = firstGroup(/#(\w+:\w+-?\w*|log-analytics)/, hash);
@@ -1427,18 +1462,22 @@ function extractCloudWatchTimeAndAddSnapshot() {
             obj = unescapeCloudwatchAnalytics(hash);
             break;
         case 'alarmsV2:alarm':
-            waitForSelector('#microConsole-Alarms').then(async (result) => {
-                while(result.contentWindow.document.readyState !== 'complete'){
+            waitForSelector('#microConsole-Alarms', document, { signal }).then(async (result) => {
+                if (!result || signal.aborted) return;
+                for (let i = 0; i < 60 && result.isConnected && !signal.aborted && result.contentWindow?.document?.readyState !== 'complete'; i++) {
                     await sleep(500);
                 }
-                waitForSelector('div > button[data-test-id=btn-refresh]', result.contentWindow.document).then(
+                if (!result.isConnected || signal.aborted || result.contentWindow?.document?.readyState !== 'complete') return;
+                waitForSelector('div > button[data-test-id=btn-refresh]', result.contentWindow.document, { signal }).then(
                     async(refreshDiv) =>
                     {
+                        if (!refreshDiv || signal.aborted) return;
                         if(!result.contentWindow.document.getElementById('srSnapshot')) {
                             // sleep until refresh button stops spinning.
-                            while($(refreshDiv).attr('disabled') == 'disabled'){
+                            for (let i = 0; i < 150 && refreshDiv.isConnected && !signal.aborted && $(refreshDiv).attr('disabled') == 'disabled'; i++) {
                                 await sleep(100);
                             }
+                            if (!refreshDiv.isConnected || signal.aborted) return;
                             let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 32 32"><path fill="currentColor" d="M29 26H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h6.46l1.71-2.55A1 1 0 0 1 12 4h8a1 1 0 0 1 .83.45L22.54 7H29a1 1 0 0 1 1 1v17a1 1 0 0 1-1 1ZM4 24h24V9h-6a1 1 0 0 1-.83-.45L19.46 6h-6.92l-1.71 2.55A1 1 0 0 1 10 9H4Z"/><path fill="currentColor" d="M16 22a6 6 0 1 1 6-6a6 6 0 0 1-6 6Zm0-10a4 4 0 1 0 4 4a4 4 0 0 0-4-4Z"/></svg>';
                             let snapshotDiv = $(refreshDiv).parent().clone();
                             let snapshotButton = $(snapshotDiv).find('button');
@@ -1466,14 +1505,17 @@ function extractCloudWatchTimeAndAddSnapshot() {
     persistCloudWatchTimestamp(obj);
 
     if(src=='logsV2:logs-insights') {
-        waitForSelector('#microConsole-Logs').then(async (result) => {
-            while(result.contentWindow.document.readyState !== 'complete'){
+        waitForSelector('#microConsole-Logs', document, { signal }).then(async (result) => {
+            if (!result || signal.aborted) return;
+            for (let i = 0; i < 60 && result.isConnected && !signal.aborted && result.contentWindow?.document?.readyState !== 'complete'; i++) {
                 await sleep(500);
             }
+            if (!result.isConnected || signal.aborted || result.contentWindow?.document?.readyState !== 'complete') return;
             const buttonPortalSelector = '.query-detail-tab-button-options';
-            waitForSelector(buttonPortalSelector, result.contentWindow.document).then(
+            waitForSelector(buttonPortalSelector, result.contentWindow.document, { signal }).then(
                 histogram =>
                 {
+                    if (!histogram || signal.aborted) return;
                     if(!result.contentWindow.document.getElementById('srSnapshot')) {
                         let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 32 32"><path fill="currentColor" d="M29 26H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h6.46l1.71-2.55A1 1 0 0 1 12 4h8a1 1 0 0 1 .83.45L22.54 7H29a1 1 0 0 1 1 1v17a1 1 0 0 1-1 1ZM4 24h24V9h-6a1 1 0 0 1-.83-.45L19.46 6h-6.92l-1.71 2.55A1 1 0 0 1 10 9H4Z"/><path fill="currentColor" d="M16 22a6 6 0 1 1 6-6a6 6 0 0 1-6 6Zm0-10a4 4 0 1 0 4 4a4 4 0 0 0-4-4Z"/></svg>';
                         let isLargeButton = false;
@@ -1526,7 +1568,8 @@ function extractCloudWatchTimeAndAddSnapshot() {
             );
         });
     } else if(src=='log-analytics') {
-        waitForSelector('[data-testid="cloudwatch-console-log-analytics"]').then((analyticsRoot) => {
+        waitForSelector('[data-testid="cloudwatch-console-log-analytics"]', document, { signal }).then((analyticsRoot) => {
+            if (!analyticsRoot || signal.aborted) return;
             if (obj?.queryDetail?.start !== undefined && obj?.queryDetail?.end !== undefined && !analyticsRoot.dataset.lastExtractedTime) {
                 analyticsRoot.dataset.lastExtractedTime = `${obj.queryDetail.start}_${obj.queryDetail.end}`;
             }
@@ -1598,7 +1641,25 @@ function extractCloudWatchTimeAndAddSnapshot() {
             injectAnalyticsSnapshotButtons();
             if (!analyticsRoot.dataset.srObserved) {
                 analyticsRoot.dataset.srObserved = 'true';
-                const observer = new MutationObserver(injectAnalyticsSnapshotButtons);
+                let pendingInjectTimer = 0;
+                const observer = new MutationObserver(() => {
+                    if (!analyticsRoot.isConnected) {
+                        if (pendingInjectTimer) {
+                            clearTimeout(pendingInjectTimer);
+                            pendingInjectTimer = 0;
+                        }
+                        observer.disconnect();
+                        return;
+                    }
+                    if (!pendingInjectTimer) {
+                        pendingInjectTimer = setTimeout(() => {
+                            pendingInjectTimer = 0;
+                            if (analyticsRoot.isConnected) {
+                                injectAnalyticsSnapshotButtons();
+                            }
+                        }, 150);
+                    }
+                });
                 observer.observe(analyticsRoot, { childList: true, subtree: true });
             }
         });
@@ -1642,7 +1703,11 @@ function getFavIconData(icon){
 }
 
 function setConsoleFavIconHref(icon) {
-    icon.attr('href', getFavIconData(favIconState.lastFavIcon));
+    const dataUrl = getFavIconData(favIconState.lastFavIcon);
+    if (icon.attr('href') === dataUrl) {
+        return;
+    }
+    icon.attr('href', dataUrl);
     // if the browser loaded a different favicon, force it to reload by adding and removing it.
     const cloned = icon.clone();
     if(favIconState.refreshTimer) {
@@ -1683,15 +1748,20 @@ function updateConsoleFavIcon(){
     if(!favIconState.favIconObserver) {
         favIconState.favIconObserver = new MutationObserver((mutationsList) => {
             for (const mutation of mutationsList) {
-                // Check for attribute changes on favIcons
+                // Check for attribute changes on favIcons, ignoring our own data URL updates
                 if (mutation.type === 'attributes' && mutation.attributeName === 'href' && mutation.target.tagName === 'LINK' && mutation.target.rel && mutation.target.rel.includes('icon')) {
+                    if (favIconState.favIconData && mutation.target.getAttribute('href') === favIconState.favIconData) {
+                        continue;
+                    }
                     updateConsoleFavIcon();
+                    break;
                 }
             }
         });
 
         favIconState.favIconObserver.observe(document.head,{
             attributes: true,
+            attributeFilter: ['href'],
             childList: false,
             subtree: true,
         });
@@ -4175,12 +4245,23 @@ async function updatePage(reason) {
         injectToolbar();
 
         if (!window.srScrollListenerAttached) {
-    window.srScrollListenerAttached = true;
-    window.addEventListener('scroll', () => {
-        // Toggle the class when scrolled past the very top (e.g. 20px)
-        document.documentElement.classList.toggle('sr-scrolled', window.scrollY > 20);
-    }, { passive: true });
-}
+            window.srScrollListenerAttached = true;
+            let scrollRafPending = false;
+            let lastScrolled = window.scrollY > 20;
+            document.documentElement.classList.toggle('sr-scrolled', lastScrolled);
+            window.addEventListener('scroll', () => {
+                if (scrollRafPending) return;
+                scrollRafPending = true;
+                requestAnimationFrame(() => {
+                    scrollRafPending = false;
+                    const isScrolled = window.scrollY > 20;
+                    if (isScrolled !== lastScrolled) {
+                        lastScrolled = isScrolled;
+                        document.documentElement.classList.toggle('sr-scrolled', isScrolled);
+                    }
+                });
+            }, { passive: true });
+        }
 
         await updatePageConfig(path);
         updateRegions();
