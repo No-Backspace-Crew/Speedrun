@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speedrun
 // @namespace    https://speedrun.nobackspacecrew.com/
-// @version      1.170
+// @version      1.171
 // @description  Markdown to build tools
 // @author       No Backspace Crew
 // @require      https://speedrun.nobackspacecrew.com/js/jquery@4.1.0/jquery-4.1.0.min.js
@@ -558,11 +558,14 @@ class IdentityCenterCredentialsBroker extends CredentialsBroker {
                 tab = GM_openInTab(url, {active:true,setParent:true});
                 let attempts = 550;
                 tab.onclose = () => {
-                    attempts = 0;
+                    attempts = -1;
                 };
-                $('#authToastCancelled').on('click.sr', () => {authToast.attr('hidden', true);attempts = 0});
+                $('#authToastCancelled').on('click.sr', () => {authToast.attr('hidden', true);attempts = -1});
                 let timer = setInterval(async ()=>{
                     try {
+                        if(attempts < 0) {
+                            throw new Error('Unable to get credentials, user cancelled authentication');
+                        }
                         if(attempts-- == 0) {
                             throw new Error('Timed out waiting for user authentication.  Unable to get credentials');
                         }
@@ -580,7 +583,7 @@ class IdentityCenterCredentialsBroker extends CredentialsBroker {
                             }
                         }
                         else if(tokenResult.status != 200) {
-                            throw attempts == -1 ? new Error('Unable to get credentials, user cancelled authentication') : new Error('Unable to complete browser registration with Identity Center to get credentials');
+                            throw new Error('Unable to complete browser registration with Identity Center to get credentials');
                         } else {
                             clearInterval(timer);
                             existingCreds = {...existingCreds, ...tokenResult.response};
@@ -605,7 +608,7 @@ class IdentityCenterCredentialsBroker extends CredentialsBroker {
     }
 
     async refreshAccessToken(startUrl, existingCreds){
-        if(!existingCreds.accessTokenExpiration || existingCreds.accessTokenExpiration < Date.now() - 10000) {
+        if(!existingCreds.accessTokenExpiration || existingCreds.accessTokenExpiration < Date.now() + 10000) {
             const tokenRequest = {url:`https://oidc.${existingCreds.region}.amazonaws.com/token`,
                                   method: 'POST',
                                   headers:{'Content-Type': 'application/json'},
@@ -672,7 +675,7 @@ class IdentityCenterCredentialsBroker extends CredentialsBroker {
         let accounts = [];
         let nextToken = null;
         do {
-            const request = {url:`https://portal.sso.${region}.amazonaws.com/assignment/accounts?max_result=100${nextToken?`&nextToken=${nextToken}`:''}`,
+            const request = {url:`https://portal.sso.${region}.amazonaws.com/assignment/accounts?max_result=100${nextToken?`&next_token=${encodeURIComponent(nextToken)}`:''}`,
                              method: 'GET',
                              headers:{'x-amz-sso_bearer_token': accessToken},
                             };
@@ -694,7 +697,7 @@ class IdentityCenterCredentialsBroker extends CredentialsBroker {
         let permissionSets = [];
         let nextToken = null;
         do {
-            const request = {url:`https://portal.sso.${region}.amazonaws.com/assignment/roles?account_id=${account}&max_result=100${nextToken?`&nextToken=${nextToken}`:''}`,
+            const request = {url:`https://portal.sso.${region}.amazonaws.com/assignment/roles?account_id=${account}&max_result=100${nextToken?`&next_token=${encodeURIComponent(nextToken)}`:''}`,
                              method: 'GET',
                              headers:{'x-amz-sso_bearer_token': accessToken},
                             };
@@ -724,32 +727,33 @@ class IdentityCenterCredentialsBroker extends CredentialsBroker {
             case 'cfn':
             case 'eventbridge':
             case 'copy': {
-                let credentials = this.getCachedCredentials(variables.account, variables.permSet, variables.forceNewCreds, variables.roleDuration);
-                if(credentials) {
-                    return credentials;
+                let roleCredentials = this.getCachedCredentials(variables.account, variables.permSet, variables.forceNewCreds, variables.roleDuration);
+                if(!roleCredentials) {
+                    const {region, accessToken} = await this.getAccessToken(variables);
+                    const request = {url:`https://portal.sso.${region}.amazonaws.com/federation/credentials?role_name=${encodeURIComponent(variables.permSet)}&account_id=${variables.account}`,
+                                     method: 'GET',
+                                     headers:{'x-amz-sso_bearer_token': accessToken},
+                                    };
+                    const result = await invoke(request);
+                    if(result.status != 200) {
+                        throw new Error(`Unable to get credentials: ${result.responseText}`);
+                    }
+                    roleCredentials = result.response.roleCredentials;
+                    const expiration = dayjs(roleCredentials.expiration).valueOf();
+                    credentialsCache[`${variables.account}:${variables.permSet}`] = {expiration, credentials: roleCredentials, duration: (expiration - Date.now()) / 1000};
                 }
-                const {region, accessToken} = await this.getAccessToken(variables);
-                const request = {url:`https://portal.sso.${region}.amazonaws.com/federation/credentials?role_name=${variables.permSet}&account_id=${variables.account}`,
-                                 method: 'GET',
-                                 headers:{'x-amz-sso_bearer_token': accessToken},
-                                };
-                const result = await invoke(request);
-                if(result.status != 200) {
-                    throw new Error(`Unable to get credentials: ${result.responseText}`);
-                }
-                credentialsCache[`${variables.account}:${variables.permSet}`] = {credentials: result.response.roleCredentials};
                 if(type=='copy') {
-                    return `export AWS_CREDENTIAL_EXPIRATION=${dayjs(result.response.roleCredentials.expiration).toISOString()}
-export AWS_ACCESS_KEY_ID=${result.response.roleCredentials.accessKeyId}
-export AWS_SECRET_ACCESS_KEY=${result.response.roleCredentials.secretAccessKey}
-export AWS_SESSION_TOKEN=${result.response.roleCredentials.sessionToken}
+                    return `export AWS_CREDENTIAL_EXPIRATION=${dayjs(roleCredentials.expiration).toISOString()}
+export AWS_ACCESS_KEY_ID=${roleCredentials.accessKeyId}
+export AWS_SECRET_ACCESS_KEY=${roleCredentials.secretAccessKey}
+export AWS_SESSION_TOKEN=${roleCredentials.sessionToken}
 export AWS_DEFAULT_REGION=${variables.region}
 export AWS_REGION=${variables.region}
-${variables.internal.result}`
+${variables.internal.result}`;
                 }
-                    return result.response.roleCredentials;
+                return roleCredentials;
 
-                    break;
+                break;
                 }
                 case 'buildConfig': {
                     let accounts = await this.listAccounts(variables);
@@ -1078,7 +1082,7 @@ async function addSpeedrunLink() {
                             IDENTITY_CENTER_ENDPOINT = userInfo.issuer.substring(0,userInfo.issuer.indexOf('/start')+6);
                             addLink = true;
                         } else {
-                            IDENTITY_CENTER_ENDPOINT = GM_getValue(SSO_URL_LOOKUP)[account];
+                            IDENTITY_CENTER_ENDPOINT = GM_getValue(SSO_URL_LOOKUP, {})[account];
                             if(IDENTITY_CENTER_ENDPOINT) {
                                 IDENTITY_CENTER_ENDPOINT = `https://${IDENTITY_CENTER_ENDPOINT}/start`;
                                 addLink = true;
@@ -1240,7 +1244,7 @@ function unescapeCloudwatchInsights(s) {
     s = s.replaceAll(/'([^~\)]*)/g,"\"$1\"");
     //make =~();? into objects
     s = s.replaceAll(/.*?(\w+)=~\((\w.*)\)(;?)/g, '{"$1":{$2}}$3');
-    s = s.replaceAll(/;(\w+)=(~[^~]+)/g, ';{"$2":$3}');
+    s = s.replaceAll(/;(\w+)=(~[^~]+)/g, ';{"$1":$2}');
     let offset = s.indexOf('~(');
     while(offset>-1) {
         let matches = XRegExp.matchRecursive(s.substring(offset), '~\\(', '\\)');
@@ -2852,7 +2856,10 @@ function encodeCloudWatchAnalyticsURL(obj, prefix = '') {
 
 
 function cachedValidVarName(name) {
-    return firstNonNull(varNameCache[name], varNameCache.set(name, isValidVarName(name)).get(name));
+    if (!varNameCache.has(name)) {
+        varNameCache.set(name, isValidVarName(name));
+    }
+    return varNameCache.get(name);
 }
 
 
@@ -2975,15 +2982,16 @@ function xml2json(xml) {
 
 function formatDescribeStacks(obj){
     let result = {outputs:{}, tags:{}};
-    for(let output of arrayify(obj.DescribeStacksResponse.DescribeStacksResult.Stacks.member.Outputs.member)) {
+    const stack = obj?.DescribeStacksResponse?.DescribeStacksResult?.Stacks?.member;
+    for(let output of arrayify(stack?.Outputs?.member) || []) {
         result.outputs[output.OutputKey] = output.OutputValue;
     }
-    for(const output of arrayify(obj.DescribeStacksResponse.DescribeStacksResult.Stacks.member.Tags.member)) {
+    for(const output of arrayify(stack?.Tags?.member) || []) {
         result.tags[output.Key] = output.Value;
     }
-    result.creationTime = obj.DescribeStacksResponse.DescribeStacksResult.Stacks.member.CreationTime
-    result.lastUpdatedTime = obj.DescribeStacksResponse.DescribeStacksResult.Stacks.member.LastUpdatedTime
-    result.arn = obj.DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackId.replaceAll(/\/[^\/]+$/g,'');
+    result.creationTime = stack?.CreationTime;
+    result.lastUpdatedTime = stack?.LastUpdatedTime;
+    result.arn = stack?.StackId?.replaceAll(/\/[^\/]+$/g,'');
     return result;
 }
 
@@ -3001,9 +3009,10 @@ async function cfn(name, region) {
     const stackCacheKey = `${sessionVariables.account}:${region}:${name}`;
     let result = stackCache[stackCacheKey];
     if(!result){
+        const broker = sessionVariables.internal.credentialsBroker || resolveCredentialsBroker(sessionVariables);
         sessionVariables.internal.credentialsType = 'cfn';
-        credentialsBroker.validate(sessionVariables);
-        let credentials = await credentialsBroker.getCredentials(sessionVariables);
+        broker.validate(sessionVariables);
+        let credentials = await broker.getCredentials(sessionVariables);
         delete sessionVariables.internal.credentialsType;
         let headers = {'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8', 'User-Agent': `Speedrun V${GM_info.script.version}`};
         let params = new URLSearchParams();
@@ -3245,7 +3254,7 @@ function escapeHTMLQuotesAnd$(str){
 }
 
 function whitespaceToHTML(str){
-    return str ? str.replace('\n','<br>').replace('  ',' &nbsp;') : str;
+    return str ? str.replaceAll('\n','<br>').replaceAll('  ',' &nbsp;') : str;
 }
 
 function escapeHTMLStartTags(str){
@@ -3254,7 +3263,7 @@ function escapeHTMLStartTags(str){
 
 function getPrompts(content, tpl, variables){
     //inject srTimestamp prompt if you have it in your template/content and haven't overridden the start variable
-    if((tpl && tpl.includes("srTimestamp(")) || (content && content.includes("srTimestamp(")) && !nullSafe(variables).start){
+    if(((tpl && tpl.includes("srTimestamp(")) || (content && content.includes("srTimestamp("))) && !nullSafe(variables).start){
         content += getTimestampsPrompt();
     }
     const contentPrompts = [...content.matchAll(PROMPT_G)].map(x => ({location: 'content', prompt: x }));
@@ -3635,7 +3644,7 @@ async function nope(content, preview = false, anchor, runBtn) {
             return `${leadingContent.length ? leadingContent.concat(firstNonNull(after,'')) : ''}`;
         });
         //if / is escaped so it isn't treated as a comment, unescape it
-        variables.content = variables.content.replace('&sol;','/');
+        variables.content = variables.content.replaceAll('&sol;','/');
     }
 
     //strip output
@@ -3648,7 +3657,7 @@ async function nope(content, preview = false, anchor, runBtn) {
     }
     sessionVariables = variables;
 
-    variables.internal.prompts = getPrompts(details.code, variables.internal.template);
+    variables.internal.prompts = getPrompts(details.code, variables.internal.template, variables);
     let existingUserConfig = {}, existingCredentialsBroker = undefined;
     if (!preview) {
         if(hasElements(variables.internal.prompts) && !(variables.prompts === false)) {
@@ -3833,10 +3842,10 @@ async function nope(content, preview = false, anchor, runBtn) {
                             }
                             if(prompt.variable) {
                                 variables[prompt.variable] = transformedValue;
-                                if(prompt.type != 'password') {
+                                if(prompt.configuration.type != 'password') {
                                     prompt.variable.startsWith(GLOBAL_PREFIX) ? GM_setValue(prompt.variable, value) : localStorage.setItem(prompt.variable, value);
                                 }
-                            } else if(prompt.type != 'password') {
+                            } else if(prompt.configuration.type != 'password') {
                                 localStorage.setItem(prompt.prompt, value);
                             }
                             let suffix = "";
@@ -3877,17 +3886,13 @@ async function nope(content, preview = false, anchor, runBtn) {
     };
 
     variables.internal.result = await deepInterpolate(variables.internal.template, variables, variables.ignoreErrors || preview);
-    variables.internal.credentialsBroker = (variables.aamUrl && (!variables.ssoStartUrl || credentialsBroker.constructor.name == 'AAMCredentialsBroker') && credentialsBroker.constructor.name != 'AAMCredentialsBroker') ?
-        new AAMCredentialsBroker()
-    : (variables.ssoStartUrl && (!variables.aamUrl || credentialsBroker.constructor.name == 'IdentityCenterCredentialsBroker') && credentialsBroker.constructor.name != 'IdentityCenterCredentialsBroker') ?
-        new IdentityCenterCredentialsBroker()
-    : credentialsBroker;
+    variables.internal.credentialsBroker = resolveCredentialsBroker(variables);
 
     if(!preview) {
         try {
             if(variables.creds) {
                 if(!variables.internal.credentialsBroker.getValidTemplateTypes().includes(variables.internal.templateType)) {
-                    throw new Error(`The template ${variables.internal.templateType} is not supported by the ${credentialsBroker.constructor.name}`);
+                    throw new Error(`The template ${variables.internal.templateType} is not supported by the ${variables.internal.credentialsBroker.constructor.name}`);
                 }
                 variables.internal.credentialsBroker.validate(variables);
             }
@@ -4661,18 +4666,28 @@ function needsRefresh(expiration, duration=3600) {
     return expiration <= (Date.now()+((duration >= 3600 ? 5 : 2) *60000))
 }
 
+function resolveCredentialsBroker(variables) {
+    return (variables.aamUrl && (!variables.ssoStartUrl || credentialsBroker.constructor.name == 'AAMCredentialsBroker') && credentialsBroker.constructor.name != 'AAMCredentialsBroker') ?
+        new AAMCredentialsBroker()
+    : (variables.ssoStartUrl && (!variables.aamUrl || credentialsBroker.constructor.name == 'IdentityCenterCredentialsBroker') && credentialsBroker.constructor.name != 'IdentityCenterCredentialsBroker') ?
+        new IdentityCenterCredentialsBroker()
+    : credentialsBroker;
+}
+
 function needsNewCreds(variables) {
+    const broker = variables.internal.credentialsBroker || credentialsBroker;
     const lastCreds = variables.creds ? GM_getValue(LAST_CREDS + variables.internal.templateType, undefined) : undefined;
-    variables.internal.newCreds = variables.creds && (variables.forceNewCreds || lastCreds==undefined || needsRefresh(lastCreds.expiration, lastCreds.duration) || lastCreds.role != variables[credentialsBroker.getCacheKey()]);
+    variables.internal.newCreds = variables.creds && (variables.forceNewCreds || lastCreds==undefined || needsRefresh(lastCreds.expiration, lastCreds.duration) || lastCreds.role != variables[broker.getCacheKey()]);
     variables.internal.newRegion = variables.creds && (variables.forceNewCreds || lastCreds==undefined || needsRefresh(lastCreds.expiration, lastCreds.duration) || lastCreds.region != variables.region);
     return variables.internal.newCreds
 }
 
 function persistLastRole(variables) {
     if(variables.internal.newCreds) {
+        const broker = variables.internal.credentialsBroker || credentialsBroker;
         let normalizedDuration = normalizeDuration(variables.roleDuration) || 3600;
         let expiration = variables.internal.expiration ? variables.internal.expiration : Date.now() + normalizedDuration*1000;
-        GM_setValue(LAST_CREDS + variables.internal.templateType, {role: variables[credentialsBroker.getCacheKey()], region: variables.region, expiration, duration: normalizedDuration || 3600});
+        GM_setValue(LAST_CREDS + variables.internal.templateType, {role: variables[broker.getCacheKey()], region: variables.region, expiration, duration: normalizedDuration || 3600});
     }
 }
 
@@ -4827,14 +4842,12 @@ function dialog(body, title, callback, footerContent, dangerous) {
     okBtn.addClass(dangerous ? 'color-bg-danger-emphasis' : 'btn-primary');
     okBtn.removeClass(dangerous ? 'btn-primary' : 'color-bg-danger-emphasis');
 
-    $('#srModal').ready(new function() {
-        $('#srModal').find("select").each(function(index, select) {
-            $(select).select2({
-                dropdownAutoWidth : true,
-                width:'style'});
-        });
-        $('#srModal-ok').focus();
+    $('#srModal').find("select").each(function(index, select) {
+        $(select).select2({
+            dropdownAutoWidth : true,
+            width:'style'});
     });
+    $('#srModal-ok').focus();
     if ($('.srValidated').length > 0) {
         validateInputs();
     }
@@ -4924,7 +4937,7 @@ function getLatestVersion(remoteVersion) {
 }
 
 function domSnapshot(element, filename){
-    domToPng(element,{scale:2,sandbox:element.ownerDocument, debug:true, style:element.style, autoDestruct:true,
+    domToPng(element,{scale:2,sandbox:element.ownerDocument, debug:true, autoDestruct:true,
                       filter: el => !(el.className == 'query-counters'||el.classList?.contains('histogram-toggle')||el.dataset?.testid === 'histogram-dismiss-button'||el.id?.startsWith('srSnapshot')),
                       style: {'backgroundColor':getBackgroundColor()},
                       //only include certain styles for logs histogram for speed
