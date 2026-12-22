@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speedrun
 // @namespace    https://speedrun.nobackspacecrew.com/
-// @version      1.171
+// @version      1.172
 // @description  Markdown to build tools
 // @author       No Backspace Crew
 // @require      https://speedrun.nobackspacecrew.com/js/jquery@4.1.0/jquery-4.1.0.min.js
@@ -1817,13 +1817,17 @@ async function handleTurboNavigation(reason) {
 }
 
 if (location.host.endsWith('github.com')) {
-    //turbo render events are fired on github when content changes
+    //turbo render and soft-nav events are fired on github when content changes
     document.addEventListener('turbo:render', () => {
         handleTurboNavigation('github:turbo:render');
     });
 
     document.addEventListener('turbo:morph-render', () => {
         handleTurboNavigation('github:turbo:morph-render');
+    });
+
+    document.addEventListener('soft-nav:end', () => {
+        handleTurboNavigation('github:soft-nav:end');
     });
 }
 
@@ -2470,6 +2474,231 @@ html.sr-scrolled .sr-autohide > * {
   }
 }
 
+/* Scoped fallbacks for legacy Primer CSS classes removed on newer GitHub pages */
+#srToolbar .BtnGroup {
+  vertical-align: middle;
+}
+#srToolbar .BtnGroup-item {
+  position: relative;
+  border-right-width: 0;
+  border-radius: 0;
+}
+#srToolbar .BtnGroup-item:first-child {
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+#srToolbar .BtnGroup-item:last-child {
+  border-right-width: 1px;
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+#srToolbar .BtnGroup-item:hover,
+#srToolbar .BtnGroup-item:focus,
+#srToolbar .BtnGroup-item:active {
+  border-right-width: 1px;
+}
+#srToolbar .BtnGroup-item:hover + .BtnGroup-item,
+#srToolbar .BtnGroup-item:focus + .BtnGroup-item,
+#srToolbar .BtnGroup-item:active + .BtnGroup-item {
+  border-left-width: 0;
+}
+#srToolbar .BtnGroup-item:focus,
+#srToolbar .BtnGroup-item:active {
+  z-index: 1;
+}
+
+nav[id^="sr-nav-"].UnderlineNav--right {
+  justify-content: flex-end;
+}
+nav[id^="sr-nav-"].UnderlineNav--right .UnderlineNav-actions {
+  flex: 1 1 auto;
+}
+nav[id^="sr-nav-"] .UnderlineNav-body {
+  display: flex;
+  align-items: center;
+  gap: var(--control-medium-gap);
+  list-style: none;
+}
+nav[id^="sr-nav-"] .UnderlineNav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--control-medium-paddingInline-condensed);
+  font-size: var(--text-body-size-medium);
+  line-height: 30px;
+  color: var(--fgColor-default);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  background-color: transparent;
+  border: 0;
+  border-radius: var(--borderRadius-medium);
+}
+nav[id^="sr-nav-"] .UnderlineNav-item:hover,
+nav[id^="sr-nav-"] .UnderlineNav-item:focus,
+nav[id^="sr-nav-"] .UnderlineNav-item:focus-visible {
+  color: var(--fgColor-default);
+  text-decoration: none;
+  outline-offset: -2px;
+}
+nav[id^="sr-nav-"] .UnderlineNav-item:hover {
+  background: var(--control-transparent-bgColor-hover);
+  transition: background 0.12s ease-out;
+}
+nav[id^="sr-nav-"] .UnderlineNav-item[aria-current]:not([aria-current="false"]) {
+  font-weight: var(--base-text-weight-semibold);
+  color: var(--fgColor-default);
+}
+nav[id^="sr-nav-"] .UnderlineNav-item[aria-current]:not([aria-current="false"])::after {
+  position: absolute;
+  right: 50%;
+  bottom: calc(50% - var(--base-size-24));
+  z-index: 1;
+  width: 100%;
+  height: 2px;
+  content: "";
+  background: var(--underlineNav-borderColor-active);
+  border-radius: var(--borderRadius-medium);
+  transform: translate(50%, -50%);
+}
+nav[id^="sr-nav-"] .UnderlineNav-octicon {
+  display: inline !important;
+  margin-right: var(--control-medium-gap);
+  color: var(--fgColor-muted);
+  fill: currentColor;
+}
+nav[id^="sr-nav-"] .UnderlineNav-item[aria-current]:not([aria-current="false"]) .UnderlineNav-octicon {
+  color: inherit;
+}
+
+#srModal .Box-header {
+  padding: var(--stack-padding-normal);
+  margin: calc(var(--borderWidth-thin) * -1) calc(var(--borderWidth-thin) * -1) 0;
+  background-color: var(--bgColor-muted);
+  border-color: var(--borderColor-default);
+  border-style: solid;
+  border-width: var(--borderWidth-thin);
+  border-top-left-radius: var(--borderRadius-medium);
+  border-top-right-radius: var(--borderRadius-medium);
+}
+#srModal .Box-title {
+  font-size: var(--text-body-size-medium);
+  font-weight: var(--base-text-weight-semibold);
+}
+#srModal .Box-body {
+  padding: var(--stack-padding-normal);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+#srModal .Box-btn-octicon.btn-octicon {
+  padding: var(--control-medium-paddingInline-spacious);
+  margin: calc(var(--controlStack-small-gap-spacious) * -1);
+  line-height: var(--text-title-lineHeight-large);
+}
+#srModal .flash {
+  position: relative;
+  padding: var(--base-size-20) var(--control-medium-paddingInline-spacious);
+  color: var(--fgColor-default);
+  background-image: linear-gradient(var(--bgColor-accent-muted), var(--bgColor-accent-muted));
+  border: var(--borderWidth-thin) solid var(--borderColor-accent-muted);
+  border-radius: var(--borderRadius-medium);
+}
+#srModal .flash-error {
+  color: var(--fgColor-default);
+  background-image: linear-gradient(var(--bgColor-danger-muted), var(--bgColor-danger-muted));
+  border-color: var(--borderColor-danger-muted);
+}
+
+[id^="Preview-"] .IssueLabel {
+  display: inline-block;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: var(--base-text-weight-medium, 500);
+  line-height: 18px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: 2em;
+}
+[id^="Preview-"] .Label--inline {
+  display: inline;
+  padding: 0.12em 0.5em;
+  font-size: 85%;
+}
+[id^="Preview-"] .Label--accent {
+  color: var(--fgColor-accent);
+  border-color: var(--borderColor-accent-emphasis);
+}
+[id^="Preview-"] .Label--success {
+  color: var(--fgColor-success);
+  border-color: var(--borderColor-success-emphasis);
+}
+[id^="Preview-"] .Label--danger {
+  color: var(--fgColor-danger);
+  border-color: var(--borderColor-danger-emphasis);
+}
+
+[id^="Output-"] .TimelineItem {
+  position: relative;
+  display: flex;
+  padding: var(--stack-padding-normal) 0;
+  margin-left: var(--stack-gap-normal);
+}
+[id^="Output-"] .TimelineItem::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: block;
+  width: var(--borderWidth-thick);
+  content: "";
+  background-color: var(--borderColor-muted);
+}
+[id^="Output-"] .TimelineItem-badge {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-medium-size);
+  height: var(--control-medium-size);
+  margin-right: var(--controlStack-medium-gap-condensed);
+  margin-left: calc(var(--control-medium-size) / -2 + 1px);
+  color: var(--fgColor-muted);
+  background-color: var(--timelineBadge-bgColor);
+  border: var(--borderWidth-thick) solid var(--bgColor-default);
+  border-radius: 50%;
+}
+[id^="Output-"] .TimelineItem-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: calc(var(--base-size-4) + 1px);
+  color: var(--fgColor-muted);
+}
+
+.input-group:has(#srWikiSearch) {
+  display: table;
+}
+.input-group:has(#srWikiSearch) .form-control,
+#srWikiSearch.input-group-button {
+  display: table-cell;
+}
+.input-group:has(#srWikiSearch) .form-control {
+  position: relative;
+  width: 100%;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+#srWikiSearch.input-group-button {
+  width: 1%;
+  vertical-align: middle;
+}
+#srWikiSearch.input-group-button .btn {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
 </style>`);
 
         // https://stackoverflow.com/a/67456813/3006039
@@ -2592,6 +2821,21 @@ html.sr-scrolled .sr-autohide > * {
     </div>
   </details-dialog>
 </details>`);
+        // Fallback for pages where GitHub's <details-dialog> custom element is not registered
+        $('#srModal').off('click.srClose').on('click.srClose', '[data-close-dialog]', function() {
+            const modal = document.getElementById('srModal');
+            if (modal?.open) {
+                modal.open = false;
+            }
+        });
+        $(document).off('keydown.srModal').on('keydown.srModal', function(event) {
+            if (event.key === 'Escape') {
+                const modal = document.getElementById('srModal');
+                if (modal?.open) {
+                    modal.open = false;
+                }
+            }
+        });
         dataAndEvents.toggleSRToolbar = {
             events:
             {
@@ -4868,13 +5112,16 @@ function dialog(body, title, callback, footerContent, dangerous) {
         }
         isResolved = true;
         $('#srModal-ok').off("click.sr");
-        $('#srModal').off("details-dialog-close.sr");
+        $('#srModal').off("toggle.sr");
         document.querySelector('#srModal').open = false;
         resolve();
      });
-     $('#srModal').on("details-dialog-close.sr", function(event) {
+     $('#srModal').off("toggle.sr").on("toggle.sr", function() {
+         if (this.open) {
+             return;
+         }
          $('#srModal-ok').off("click.sr");
-         $('#srModal').off("details-dialog-close.sr");
+         $('#srModal').off("toggle.sr");
          if (!isResolved) {
             reject('User cancelled run');
          }
